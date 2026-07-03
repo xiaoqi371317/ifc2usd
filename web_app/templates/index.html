@@ -1,0 +1,522 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>IFC → USD 交互式转换器</title>
+<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
+<style>
+body{background:#f0f2f5;font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif}
+.container{max-width:1500px}
+.card{border:none;border-radius:12px;box-shadow:0 2px 12px rgba(0,0,0,.07);margin-bottom:20px}
+.card-header{background:#fff;border-bottom:1px solid #eef0f4;border-radius:12px 12px 0 0!important;font-weight:600;padding:16px 20px}
+.card-body{padding:20px}
+/* 上传区 */
+.drop-zone{border:2px dashed #c0c4cc;border-radius:12px;padding:50px 20px;text-align:center;cursor:pointer;transition:.2s;background:#fafbfc}
+.drop-zone:hover,.drop-zone.dragover{border-color:#4a90d9;background:#eef4fb}
+.drop-zone-icon{font-size:48px;color:#909399;margin-bottom:12px}
+/* 大类标题 */
+.category-header{font-size:16px;font-weight:600;padding:12px 16px;background:#f8f9fb;border-bottom:2px solid #e8ecf1;border-radius:8px 8px 0 0;margin:0}
+.category-header .icon{font-size:20px;margin-right:8px}
+.category-body{padding:0}
+/* 配置表 */
+.config-table{margin:0;font-size:13px}
+.config-table th{background:#f8f9fb;font-weight:600;font-size:12px;white-space:nowrap;padding:8px 10px;border-bottom:2px solid #e8ecf1;color:#444;text-align:center}
+.config-table td{vertical-align:middle;font-size:13px;padding:6px 10px;text-align:center}
+.config-table .form-control,.config-table .form-select{height:32px;padding:2px 8px;font-size:13px}
+.config-table .form-control-sm{width:80px}
+.config-table .form-select-sm{width:120px}
+.config-table .num-input{width:72px;text-align:center}
+/* 色块 */
+.color-swatch{display:inline-block;width:16px;height:16px;border-radius:3px;border:1px solid #ddd;vertical-align:middle;margin-right:3px}
+/* 统计卡片 */
+.stats-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:10px}
+.stat-card{background:#f8f9fb;border-radius:8px;padding:12px;text-align:center}
+.stat-value{font-size:22px;font-weight:700;color:#1a1a2e}
+.stat-label{font-size:11px;color:#6c757d;margin-top:2px}
+/* 元素详情行 */
+.detail-row{background:#fafbfc}
+.detail-row td{padding:0!important}
+.detail-inner{padding:10px 16px;font-size:12px;color:#555;max-height:200px;overflow-y:auto}
+.detail-inner .el-tag{display:inline-block;background:#eef1f6;border-radius:4px;padding:2px 8px;margin:2px 4px 2px 0;font-size:12px;white-space:nowrap}
+.detail-inner .el-tag .el-id{color:#4a6fa5;font-weight:600}
+.detail-inner .el-tag .el-name{color:#333}
+.detail-inner .el-tag .el-storey{color:#888;font-size:11px}
+/* 覆盖层 */
+.spinner-overlay{position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(255,255,255,.88);display:flex;align-items:center;justify-content:center;z-index:9999}
+.spinner-box{text-align:center}
+/* 折叠按钮 */
+.expand-btn{font-size:11px;padding:1px 6px;color:#888}
+.type-name-cell{text-align:left!important;font-weight:500}
+.type-name-cell .cn-name{color:#333}
+.type-name-cell .en-name{color:#999;font-size:11px;font-weight:400;margin-left:4px}
+.count-badge{background:#e8ecf1;color:#555;font-size:12px;padding:2px 8px;border-radius:10px;font-weight:500}
+</style>
+</head>
+<body>
+
+<div class="container py-4">
+  <h3 class="mb-1">IFC → USD 交互式转换器</h3>
+  <p class="text-muted mb-4">上传 IFC 文件 → 按大类查看元素 → 逐类型配置物理属性 → 一键转换并下载</p>
+
+  <!-- ═══ 上传区 ═══ -->
+  <div id="upload-section" class="card">
+    <div class="card-header">📂 上传 IFC 文件</div>
+    <div class="card-body">
+      <div class="drop-zone" id="dropZone">
+        <div class="drop-zone-icon">📁</div>
+        <h5>将 IFC 文件拖拽到此处</h5>
+        <p class="text-muted mb-2">或点击下方按钮选择文件</p>
+        <input type="file" id="fileInput" accept=".ifc" hidden>
+        <button class="btn btn-outline-primary" onclick="document.getElementById('fileInput').click()">选择 IFC 文件</button>
+      </div>
+      <div id="upload-status" class="mt-3" style="display:none"></div>
+      <div id="file-info-bar" class="mt-3" style="display:none">
+        <div class="alert alert-success d-flex align-items-center justify-content-between">
+          <span id="file-info-text"></span>
+          <button class="btn btn-success" onclick="showConfigView()">开始配置 →</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ═══ 配置区 ═══ -->
+  <div id="config-section" style="display:none">
+    <!-- 顶部操作栏 -->
+    <div class="card">
+      <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
+        <div>
+          <span id="config-title" class="fw-bold"></span>
+          <span id="config-summary" class="text-muted ms-2 small"></span>
+        </div>
+        <div>
+          <button class="btn btn-outline-secondary btn-sm me-2" onclick="resetAll()">⟲ 重新上传</button>
+          <button class="btn btn-success px-4" id="convertBtn" onclick="startConvert()">🚀 开始转换</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 全局快捷设置 -->
+    <div class="card">
+      <div class="card-header">⚡ 全局快捷设置</div>
+      <div class="card-body">
+        <div class="row g-3 align-items-end">
+          <div class="col-auto">
+            <label class="form-label small text-muted">默认碰撞近似</label>
+            <select class="form-select form-select-sm" id="globalCollision" style="width:160px">
+              <option value="convexDecomposition">凸分解</option>
+              <option value="convexHull">凸包</option>
+              <option value="meshSimplification">网格简化</option>
+              <option value="boundingSphere">包围球</option>
+              <option value="boundingCube">包围盒</option>
+              <option value="none">无</option>
+            </select>
+          </div>
+          <div class="col-auto">
+            <button class="btn btn-outline-info btn-sm" onclick="applyGlobalCollision()">应用到所有类型</button>
+          </div>
+          <div class="col-auto">
+            <label class="form-label small text-muted">默认物理类型</label>
+            <select class="form-select form-select-sm" id="globalPhysics" style="width:140px">
+              <option value="">— 保留原有 —</option>
+              <option value="static">静态</option>
+              <option value="dynamic_free">动态</option>
+              <option value="kinematic">运动学</option>
+              <option value="attached">附着</option>
+              <option value="none">无</option>
+            </select>
+          </div>
+          <div class="col-auto">
+            <button class="btn btn-outline-info btn-sm" onclick="applyGlobalPhysics()">应用到所有类型</button>
+          </div>
+          <div class="col-auto">
+            <label class="form-label small text-muted">默认材质</label>
+            <select class="form-select form-select-sm" id="globalMaterial" style="width:130px">
+              <option value="">— 保留原有 —</option>
+              {% for eng, cn in material_type_options.items() %}
+              <option value="{{ eng }}">{{ cn }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="col-auto">
+            <button class="btn btn-outline-info btn-sm" onclick="applyGlobalMaterial()">应用到所有类型</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 各类元素配置 -->
+    <div id="category-container"></div>
+  </div>
+
+  <!-- ═══ 结果区 ═══ -->
+  <div id="result-section" style="display:none">
+    <div class="card">
+      <div class="card-header d-flex justify-content-between align-items-center">
+        <span>✅ 转换完成</span>
+        <div>
+          <button class="btn btn-outline-secondary btn-sm me-2" onclick="resetAll()">⟲ 重新开始</button>
+          <a id="downloadLink" class="btn btn-primary" download>⬇ 下载 USD 文件</a>
+        </div>
+      </div>
+      <div class="card-body">
+        <div class="stats-grid" id="statsGrid"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ═══ 加载中遮罩 ═══ -->
+<div id="spinner" class="spinner-overlay" style="display:none">
+  <div class="spinner-box">
+    <div class="spinner-border text-primary" role="status" style="width:3rem;height:3rem"></div>
+    <h5 class="mt-3">正在转换...</h5>
+    <p class="text-muted small" id="spinnerStatus">正在处理 IFC 元素</p>
+  </div>
+</div>
+
+<script>
+// ── 前端映射（仅用于显示，值保持英文）─────────────────────────────
+const MATERIAL_CN = {{ material_type_options | tojson | safe }};
+const PHYSICS_CN = {
+  'static': '静态', 'dynamic_free': '动态', 'kinematic': '运动学',
+  'attached': '附着', 'none': '无',
+};
+const COLLISION_CN = {
+  'convexDecomposition': '凸分解', 'convexHull': '凸包',
+  'meshSimplification': '网格简化', 'boundingSphere': '包围球',
+  'boundingCube': '包围盒', 'none': '无',
+};
+const IFC_TYPE_CN = {{ ifc_type_cn | tojson | safe }};
+
+// 反向查找：中文 → 英文
+const MATERIAL_EN = {};
+Object.entries(MATERIAL_CN).forEach(([k,v]) => MATERIAL_EN[v] = k);
+const PHYSICS_EN = {};
+Object.entries(PHYSICS_CN).forEach(([k,v]) => PHYSICS_EN[v] = k);
+const COLLISION_EN = {};
+Object.entries(COLLISION_CN).forEach(([k,v]) => COLLISION_EN[v] = k);
+
+let uploadData = null; // 存储上传后返回的数据
+
+// ═══════════════════════════════════════════════════════════════════
+//  上传
+// ═══════════════════════════════════════════════════════════════════
+
+document.getElementById('dropZone').addEventListener('click', () => {
+  document.getElementById('fileInput').click();
+});
+['dragover','dragleave','drop'].forEach(ev => {
+  document.getElementById('dropZone').addEventListener(ev, e => {
+    e.preventDefault();
+    if (ev === 'dragover') e.currentTarget.classList.add('dragover');
+    if (ev === 'dragleave') e.currentTarget.classList.remove('dragover');
+    if (ev === 'drop') {
+      e.currentTarget.classList.remove('dragover');
+      if (e.dataTransfer.files.length > 0) handleFile(e.dataTransfer.files[0]);
+    }
+  });
+});
+document.getElementById('fileInput').addEventListener('change', e => {
+  if (e.target.files.length > 0) handleFile(e.target.files[0]);
+});
+
+async function handleFile(file) {
+  if (!file.name.toLowerCase().endsWith('.ifc')) {
+    showUploadStatus('请选择 .ifc 格式的文件', 'danger');
+    return;
+  }
+  showUploadStatus('正在上传解析...', 'info', true);
+
+  const fd = new FormData();
+  fd.append('ifc_file', file);
+
+  try {
+    const resp = await fetch('/upload', { method: 'POST', body: fd });
+    const data = await resp.json();
+    if (data.error) { showUploadStatus(data.error, 'danger'); return; }
+
+    uploadData = data;
+    document.getElementById('upload-status').style.display = 'none';
+    const bar = document.getElementById('file-info-bar');
+    bar.style.display = 'block';
+    document.getElementById('file-info-text').innerHTML =
+      `📄 <strong>${data.original_name}</strong>  —  ` +
+      `共 <strong>${data.total_types}</strong> 种类型，` +
+      `<strong>${data.total_elements}</strong> 个元素`;
+  } catch (err) {
+    showUploadStatus('上传失败: ' + err.message, 'danger');
+  }
+}
+
+function showUploadStatus(msg, type, spinner) {
+  const el = document.getElementById('upload-status');
+  el.style.display = 'block';
+  el.className = `mt-3 alert alert-${type}`;
+  el.innerHTML = spinner
+    ? '<span class="spinner-border spinner-border-sm me-2"></span>' + msg
+    : msg;
+}
+
+// ═══════════════════════════════════════════════════════════════════
+//  配置界面
+// ═══════════════════════════════════════════════════════════════════
+
+function showConfigView() {
+  if (!uploadData) return;
+  document.getElementById('upload-section').style.display = 'none';
+  document.getElementById('result-section').style.display = 'none';
+  document.getElementById('config-section').style.display = 'block';
+
+  document.getElementById('config-title').textContent =
+    `📄 ${uploadData.original_name}`;
+  document.getElementById('config-summary').textContent =
+    `${uploadData.total_types} 种类型 · ${uploadData.total_elements} 个元素`;
+
+  renderCategories(uploadData.categories);
+}
+
+function renderCategories(categories) {
+  const container = document.getElementById('category-container');
+  container.innerHTML = '';
+
+  categories.forEach((cat, ci) => {
+    const card = document.createElement('div');
+    card.className = 'card';
+    card.innerHTML = `
+      <div class="category-header">
+        <span class="icon">${cat.icon}</span>
+        ${cat.name}
+        <span class="badge bg-secondary ms-2" style="font-weight:400">${cat.types.length} 种类型</span>
+      </div>
+      <div class="category-body">
+        <table class="table config-table">
+          <thead>
+            <tr>
+              <th style="width:190px">元素类型</th>
+              <th style="width:50px">数量</th>
+              <th style="width:130px">材质类型</th>
+              <th style="width:100px">物理类型</th>
+              <th style="width:72px">密度</th>
+              <th style="width:62px">静摩擦</th>
+              <th style="width:62px">动摩擦</th>
+              <th style="width:62px">回弹</th>
+              <th style="width:130px">碰撞近似</th>
+              <th style="width:40px">详情</th>
+            </tr>
+          </thead>
+          <tbody id="cat-body-${ci}"></tbody>
+        </table>
+      </div>
+    `;
+    container.appendChild(card);
+
+    const tbody = document.getElementById(`cat-body-${ci}`);
+    cat.types.forEach((t, ti) => {
+      const def = t.defaults;
+      const colorCss = t.sample_color
+        ? `rgba(${t.sample_color[0]*255|0},${t.sample_color[1]*255|0},${t.sample_color[2]*255|0},0.55)`
+        : 'rgba(200,200,200,0.35)';
+
+      const matOpts = Object.entries(MATERIAL_CN)
+        .map(([eng, cn]) =>
+          `<option value="${eng}" ${eng===def.material_type?'selected':''}>${cn}</option>`).join('');
+      const phyOpts = Object.entries(PHYSICS_CN)
+        .map(([eng, cn]) =>
+          `<option value="${eng}" ${eng===def.physics_type?'selected':''}>${cn}</option>`).join('');
+      const colOpts = Object.entries(COLLISION_CN)
+        .map(([eng, cn]) =>
+          `<option value="${eng}" ${eng===def.collision_approximation?'selected':''}>${cn}</option>`).join('');
+
+      // 楼层信息
+      const storeyStr = t.storeys && t.storeys.length
+        ? t.storeys.join('、')
+        : '—';
+
+      const tr = document.createElement('tr');
+      tr.dataset.type = t.type;
+      tr.innerHTML = `
+        <td class="type-name-cell">
+          <span class="color-swatch" style="background:${colorCss}"></span>
+          <span class="cn-name">${t.cn_name}</span>
+          <span class="en-name">${t.type}</span>
+        </td>
+        <td><span class="count-badge">${t.count}</span></td>
+        <td>
+          <select class="form-select form-select-sm" style="width:120px"
+                  name="material_type" data-type="${t.type}">${matOpts}</select>
+        </td>
+        <td>
+          <select class="form-select form-select-sm" style="width:95px"
+                  name="physics_type" data-type="${t.type}">${phyOpts}</select>
+        </td>
+        <td><input type="number" class="form-control form-control-sm num-input" style="width:68px"
+                   name="density" data-type="${t.type}" value="${def.density}" step="10" min="0"></td>
+        <td><input type="number" class="form-control form-control-sm num-input" style="width:58px"
+                   name="static_friction" data-type="${t.type}" value="${def.static_friction}" step="0.05" min="0" max="5"></td>
+        <td><input type="number" class="form-control form-control-sm num-input" style="width:58px"
+                   name="dynamic_friction" data-type="${t.type}" value="${def.dynamic_friction}" step="0.05" min="0" max="5"></td>
+        <td><input type="number" class="form-control form-control-sm num-input" style="width:58px"
+                   name="restitution" data-type="${t.type}" value="${def.restitution}" step="0.01" min="0" max="1"></td>
+        <td>
+          <select class="form-select form-select-sm" style="width:125px"
+                  name="collision_approximation" data-type="${t.type}">${colOpts}</select>
+        </td>
+        <td>
+          <button class="btn btn-light btn-sm expand-btn" type="button"
+                  data-bs-toggle="collapse" data-bs-target="#detail-${ci}-${ti}"
+                  aria-expanded="false">↕</button>
+        </td>
+      `;
+
+      // 详情行
+      const detailTr = document.createElement('tr');
+      detailTr.className = 'detail-row';
+      detailTr.innerHTML = `
+        <td colspan="10" class="p-0">
+          <div class="collapse" id="detail-${ci}-${ti}">
+            <div class="detail-inner">
+              <div class="mb-1 text-muted" style="font-size:11px">
+                楼层：${storeyStr}
+                ${t.sample_material ? ` · IFC 材质：${t.sample_material}` : ''}
+                · 共 ${t.count} 个元素
+              </div>
+              ${(t.elements || []).map(el => {
+                const ec = el.color
+                  ? `style="background:rgba(${el.color[0]*255|0},${el.color[1]*255|0},${el.color[2]*255|0},0.4)"`
+                  : '';
+                return `<span class="el-tag">
+                  ${ec ? `<span class="color-swatch" ${ec}></span>` : ''}
+                  <span class="el-id">#${el.id}</span>
+                  <span class="el-name">${el.name}</span>
+                  ${el.storey ? `<span class="el-storey">· ${el.storey}</span>` : ''}
+                  ${el.material ? `<span class="el-storey">· ${el.material}</span>` : ''}
+                </span>`;
+              }).join('')}
+              ${t.count > (t.elements || []).length
+                ? `<span class="text-muted" style="font-size:11px">... 还有 ${t.count - (t.elements||[]).length} 个</span>`
+                : ''}
+            </div>
+          </div>
+        </td>
+      `;
+
+      tbody.appendChild(tr);
+      tbody.appendChild(detailTr);
+    });
+  });
+
+  // 初始化 Bootstrap 折叠
+  if (typeof bootstrap !== 'undefined') {
+    document.querySelectorAll('[data-bs-toggle="collapse"]').forEach(btn => {
+      new bootstrap.Collapse(btn, { toggle: false });
+    });
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════
+//  全局设置
+// ═══════════════════════════════════════════════════════════════════
+
+function applyGlobalCollision() {
+  const val = document.getElementById('globalCollision').value;
+  document.querySelectorAll('select[name="collision_approximation"]').forEach(s => s.value = val);
+}
+
+function applyGlobalPhysics() {
+  const val = document.getElementById('globalPhysics').value;
+  if (!val) return;
+  document.querySelectorAll('select[name="physics_type"]').forEach(s => s.value = val);
+}
+
+function applyGlobalMaterial() {
+  const val = document.getElementById('globalMaterial').value;
+  if (!val) return;
+  document.querySelectorAll('select[name="material_type"]').forEach(s => s.value = val);
+}
+
+// ═══════════════════════════════════════════════════════════════════
+//  转换
+// ═══════════════════════════════════════════════════════════════════
+
+async function startConvert() {
+  const config = {};
+  document.querySelectorAll('tr[data-type]').forEach(tr => {
+    const type = tr.dataset.type;
+    config[type] = {};
+    tr.querySelectorAll('select[name], input[name]').forEach(el => {
+      const key = el.getAttribute('name');
+      let val = el.value;
+      if (el.type === 'number' && val !== '') val = parseFloat(val);
+      config[type][key] = val;
+    });
+  });
+
+  const total = Object.keys(config).length;
+  document.getElementById('spinner').style.display = 'flex';
+  document.getElementById('spinnerStatus').textContent = `正在处理 ${total} 种元素类型...`;
+
+  try {
+    const resp = await fetch('/convert', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ config }),
+    });
+    const data = await resp.json();
+    document.getElementById('spinner').style.display = 'none';
+
+    if (data.error) { alert('转换失败：' + data.error); return; }
+    showResult(data);
+  } catch (err) {
+    document.getElementById('spinner').style.display = 'none';
+    alert('转换失败：' + err.message);
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════
+//  结果
+// ═══════════════════════════════════════════════════════════════════
+
+function showResult(data) {
+  document.getElementById('config-section').style.display = 'none';
+  document.getElementById('result-section').style.display = 'block';
+
+  const s = data.stats;
+  const grid = document.getElementById('statsGrid');
+  grid.innerHTML = `
+    <div class="stat-card"><div class="stat-value">${s.total}</div><div class="stat-label">总计检查</div></div>
+    <div class="stat-card"><div class="stat-value">${s.converted}</div><div class="stat-label">✅ 已转换</div></div>
+    <div class="stat-card"><div class="stat-value">${s.skipped}</div><div class="stat-label">⏭️ 跳过</div></div>
+    <div class="stat-card"><div class="stat-value">${s.failed}</div><div class="stat-label">❌ 失败</div></div>
+    <div class="stat-card"><div class="stat-value">${s.materials}</div><div class="stat-label">🎨 视觉材质</div></div>
+    <div class="stat-card"><div class="stat-value">${s.physics_materials}</div><div class="stat-label">⚙️ 物理材质</div></div>
+    <div class="stat-card"><div class="stat-value">${s.static}</div><div class="stat-label">🧱 静态碰撞体</div></div>
+    <div class="stat-card"><div class="stat-value">${s.dynamic}</div><div class="stat-label">🏃 动态体</div></div>
+    <div class="stat-card"><div class="stat-value">${s.kinematic}</div><div class="stat-label">🎯 运动学体</div></div>
+    <div class="stat-card"><div class="stat-value">${s.time}s</div><div class="stat-label">⏱️ 耗时</div></div>
+  `;
+
+  const link = document.getElementById('downloadLink');
+  link.href = `/download/${data.output}`;
+  link.download = data.output;
+}
+
+// ═══════════════════════════════════════════════════════════════════
+//  重置
+// ═══════════════════════════════════════════════════════════════════
+
+function resetAll() {
+  uploadData = null;
+  document.getElementById('upload-section').style.display = 'block';
+  document.getElementById('config-section').style.display = 'none';
+  document.getElementById('result-section').style.display = 'none';
+  document.getElementById('upload-status').style.display = 'none';
+  document.getElementById('file-info-bar').style.display = 'none';
+  document.getElementById('fileInput').value = '';
+  document.getElementById('category-container').innerHTML = '';
+  fetch('/cleanup', { method: 'POST' }).catch(() => {});
+}
+</script>
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
+</body>
+</html>
