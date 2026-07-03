@@ -4,7 +4,7 @@ IFC → USD 交互式转换器 — Web 后端
 动态分类：根据 IFC 类型继承树自动分组，非硬编码。
 """
 
-import os, sys, json, uuid, re
+import os, sys, json, uuid, re, math
 from pathlib import Path
 from collections import OrderedDict
 from flask import (Flask, render_template, request, session,
@@ -30,10 +30,12 @@ UPLOAD_DIR = BASE_DIR / 'uploads'
 OUTPUT_DIR = BASE_DIR / 'output'
 UPLOAD_DIR.mkdir(exist_ok=True)
 OUTPUT_DIR.mkdir(exist_ok=True)
+PREVIEW_CACHE = {}
 
 HAS_IFCOPENSHELL = False
 try:
     import ifcopenshell
+    import ifcopenshell.geom
     import ifcopenshell.util.element
     HAS_IFCOPENSHELL = True
 except ImportError:
@@ -385,6 +387,277 @@ def _build_type_config(g):
 
 
 # ═══════════════════════════════════════════════════════════════════
+#  可视化预览数据
+# ═══════════════════════════════════════════════════════════════════
+
+def _set_geom_setting(settings, key, value):
+    try:
+        settings.set(key, value)
+    except Exception:
+        pass
+
+
+def _preview_geom_settings():
+    settings = ifcopenshell.geom.settings()
+    _set_geom_setting(settings, 'use-world-coords', True)
+    _set_geom_setting(settings, 'weld-vertices', True)
+    _set_geom_setting(settings, 'apply-default-materials', True)
+    return settings
+
+
+def _finite_triplet(values):
+    if not values or len(values) != 3:
+        return None
+    try:
+        out = [float(v) for v in values]
+    except Exception:
+        return None
+    return out if all(math.isfinite(v) for v in out) else None
+
+
+def _bbox_from_geometry(geometry):
+    verts = getattr(geometry, 'verts', None)
+    if not verts or len(verts) < 3:
+        return None
+    xs = [float(v) for v in verts[0::3]]
+    ys = [float(v) for v in verts[1::3]]
+    zs = [float(v) for v in verts[2::3]]
+    if not xs or not ys or not zs:
+        return None
+    mn = [min(xs), min(ys), min(zs)]
+    mx = [max(xs), max(ys), max(zs)]
+    if not _finite_triplet(mn) or not _finite_triplet(mx):
+        return None
+    return {
+        'min': mn,
+        'max': mx,
+        'center': [(mn[i] + mx[i]) * 0.5 for i in range(3)],
+        'size': [max(mx[i] - mn[i], 0.0) for i in range(3)],
+    }
+
+
+def _mesh_from_geometry(geometry, max_triangles):
+    verts = getattr(geometry, 'verts', None)
+    faces = getattr(geometry, 'faces', None)
+    if not verts or not faces or len(verts) < 9 or len(faces) < 3:
+        return None
+    tri_count = len(faces) // 3
+    vertex_count = len(verts) // 3
+    if tri_count <= 0 or tri_count > max_triangles or vertex_count <= 0:
+        return None
+
+    positions = []
+    try:
+        for i in range(0, vertex_count * 3, 3):
+            x = float(verts[i])
+            y = float(verts[i + 1])
+            z = float(verts[i + 2])
+            if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(z)):
+                return None
+            positions.extend([round(x, 4), round(z, 4), round(-y, 4)])
+
+        indices = []
+        for i in range(0, tri_count * 3):
+            idx = int(faces[i])
+            if idx < 0 or idx >= vertex_count:
+                return None
+            indices.append(idx)
+    except Exception:
+        return None
+
+    return {
+        'positions': positions,
+        'indices': indices,
+        'vertices': vertex_count,
+        'triangles': tri_count,
+    }
+
+
+def _round_vec(values):
+    return [round(float(v), 4) for v in values]
+
+
+def _sample_preview_elements(index: IFCIndex, products, max_elements, max_per_type):
+    buckets = OrderedDict()
+    for elem in products:
+        if not index.should_process(elem):
+            continue
+        et = elem.is_a() if hasattr(elem, 'is_a') else ''
+        if not et:
+            continue
+        bucket = buckets.setdefault(et, [])
+        if len(bucket) < max_per_type:
+            bucket.append(elem)
+
+    cursors = {et: 0 for et in buckets}
+    selected = []
+    while len(selected) < max_elements:
+        added = False
+        for et, elems in buckets.items():
+            idx = cursors[et]
+            if idx >= len(elems):
+                continue
+            selected.append(elems[idx])
+            cursors[et] += 1
+            added = True
+            if len(selected) >= max_elements:
+                break
+        if not added:
+            break
+    return selected
+
+
+def build_ifc_visual_preview(
+    ifc_path: str,
+    max_elements=1600,
+    max_per_type=180,
+    include_mesh=False,
+    max_mesh_triangles=160000,
+    max_element_triangles=6000,
+):
+    if not HAS_IFCOPENSHELL:
+        return {'error': 'ifcopenshell 未安装'}
+    try:
+        ifc_file = ifcopenshell.open(ifc_path)
+    except Exception as e:
+        return {'error': f'无法打开 IFC 文件: {e}'}
+
+    index = IFCIndex(
+        ifc_file,
+        material_aliases=MATERIAL_ALIASES,
+        fallback_type_material=ELEMENT_TYPE_DEFAULT_MATERIAL,
+        density_by_material=MATERIAL_DENSITY,
+        physics_presets=PHYSICS_MATERIAL_PRESETS,
+        collision_map=COLLISION_APPROXIMATION_MAP,
+    ).build()
+    settings = _preview_geom_settings()
+
+    try:
+        products = ifc_file.by_type('IfcProduct')
+    except Exception:
+        products = []
+    candidates = _sample_preview_elements(index, products, max_elements, max_per_type)
+
+    elements = []
+    type_stats = OrderedDict()
+    category_stats = OrderedDict()
+    bounds_min = [float('inf'), float('inf'), float('inf')]
+    bounds_max = [float('-inf'), float('-inf'), float('-inf')]
+    attempted = 0
+    skipped = 0
+    mesh_elements = 0
+    mesh_triangles = 0
+
+    for elem in candidates:
+        attempted += 1
+        try:
+            shape = ifcopenshell.geom.create_shape(settings, elem)
+            geometry = shape.geometry if shape and hasattr(shape, 'geometry') else None
+            bbox = _bbox_from_geometry(geometry)
+            if not bbox:
+                skipped += 1
+                continue
+        except Exception:
+            skipped += 1
+            continue
+
+        et = elem.is_a() if hasattr(elem, 'is_a') else 'Unknown'
+        category = index.category_for(elem)
+        mats = index.material_infos_for_element(elem, geometry=geometry)
+        color = list(mats[0].diffuse_color) if mats else [0.7, 0.7, 0.7]
+        material_name = mats[0].name if mats else ''
+        storey = index.get_storey_name(elem) or ''
+        eid = elem.id() if callable(getattr(elem, 'id', None)) else getattr(elem, 'id', 0)
+        gid = getattr(elem, 'GlobalId', '') or ''
+        mesh = None
+        if include_mesh and mesh_triangles < max_mesh_triangles:
+            remaining = max_mesh_triangles - mesh_triangles
+            mesh = _mesh_from_geometry(
+                geometry,
+                max_triangles=min(max_element_triangles, remaining),
+            )
+            if mesh:
+                mesh_elements += 1
+                mesh_triangles += mesh['triangles']
+
+        for i in range(3):
+            bounds_min[i] = min(bounds_min[i], bbox['min'][i])
+            bounds_max[i] = max(bounds_max[i], bbox['max'][i])
+
+        element_info = {
+            'id': int(eid or 0),
+            'global_id': str(gid() if callable(gid) else gid or ''),
+            'type': et,
+            'name': str(getattr(elem, 'Name', '') or ''),
+            'storey': storey,
+            'category': category.get('name', '其他'),
+            'category_key': category.get('key', 'Other'),
+            'material': material_name,
+            'color': [round(float(c), 4) for c in color],
+            'min': _round_vec(bbox['min']),
+            'max': _round_vec(bbox['max']),
+            'center': _round_vec(bbox['center']),
+            'size': _round_vec(bbox['size']),
+        }
+        if mesh:
+            element_info['mesh'] = mesh
+        elements.append(element_info)
+
+        ts = type_stats.setdefault(et, {
+            'type': et,
+            'count': 0,
+            'category': category.get('name', '其他'),
+            'color': [round(float(c), 4) for c in color],
+        })
+        ts['count'] += 1
+
+        ck = category.get('key', 'Other')
+        cs = category_stats.setdefault(ck, {
+            'key': ck,
+            'name': category.get('name', '其他'),
+            'count': 0,
+        })
+        cs['count'] += 1
+
+    if not elements:
+        return {
+            'elements': [],
+            'types': [],
+            'categories': [],
+            'bounds': None,
+            'stats': {
+                'attempted': attempted,
+                'returned': 0,
+                'skipped': skipped,
+                'mesh_elements': 0,
+                'mesh_triangles': 0,
+            },
+        }
+
+    return {
+        'schema': index.schema_name,
+        'unit_scale': index.unit_scale,
+        'elements': elements,
+        'types': sorted(type_stats.values(), key=lambda x: -x['count']),
+        'categories': sorted(category_stats.values(), key=lambda x: -x['count']),
+        'bounds': {
+            'min': _round_vec(bounds_min),
+            'max': _round_vec(bounds_max),
+            'size': _round_vec([bounds_max[i] - bounds_min[i] for i in range(3)]),
+        },
+        'stats': {
+            'attempted': attempted,
+            'returned': len(elements),
+            'skipped': skipped,
+            'max_elements': max_elements,
+            'max_per_type': max_per_type,
+            'mesh_elements': mesh_elements,
+            'mesh_triangles': mesh_triangles,
+        },
+    }
+
+
+# ═══════════════════════════════════════════════════════════════════
 #  Flask Routes
 # ═══════════════════════════════════════════════════════════════════
 
@@ -434,6 +707,42 @@ def upload():
         'total_types': sum(len(c['types']) for c in categories),
         'total_elements': sum(sum(t['count'] for t in c['types']) for c in categories),
     })
+
+
+@app.route('/preview')
+def preview():
+    ifc_name = session.get('ifc_filename')
+    if not ifc_name:
+        return jsonify({'error': '请先上传 IFC 文件'}), 400
+    save_path = UPLOAD_DIR / ifc_name
+    if not save_path.exists():
+        return jsonify({'error': '上传文件已丢失，请重新上传'}), 400
+
+    try:
+        max_elements = int(request.args.get('max', 1600))
+    except Exception:
+        max_elements = 1600
+    max_elements = max(200, min(3000, max_elements))
+    max_per_type = max(20, min(300, int(max_elements / 8)))
+    include_mesh = str(request.args.get('mesh', '')).lower() in ('1', 'true', 'yes')
+
+    cache_key = (ifc_name, save_path.stat().st_mtime_ns, max_elements, include_mesh)
+    cached = PREVIEW_CACHE.get(cache_key)
+    if cached:
+        return jsonify(cached)
+
+    result = build_ifc_visual_preview(
+        str(save_path),
+        max_elements=max_elements,
+        max_per_type=max_per_type,
+        include_mesh=include_mesh,
+    )
+    if 'error' in result:
+        return jsonify({'error': result['error']}), 400
+
+    PREVIEW_CACHE.clear()
+    PREVIEW_CACHE[cache_key] = result
+    return jsonify(result)
 
 
 @app.route('/convert', methods=['POST'])
@@ -531,4 +840,5 @@ def cleanup():
 
 
 if __name__ == '__main__':
-    app.run(host='0.0.0.0', port=5000, debug=True)
+    debug = os.environ.get('FLASK_DEBUG') == '1'
+    app.run(host='0.0.0.0', port=5000, debug=debug, use_reloader=debug)

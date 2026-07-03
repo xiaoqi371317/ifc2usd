@@ -51,6 +51,34 @@ body{background:#f0f2f5;font-family:-apple-system,"PingFang SC","Microsoft YaHei
 .type-name-cell .cn-name{color:#333}
 .type-name-cell .en-name{color:#999;font-size:11px;font-weight:400;margin-left:4px}
 .count-badge{background:#e8ecf1;color:#555;font-size:12px;padding:2px 8px;border-radius:10px;font-weight:500}
+/* 可视化预览 */
+.viewer-shell{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:14px;min-height:420px}
+.viewer-main{position:relative;height:420px;border:1px solid #dfe4ea;border-radius:8px;overflow:hidden;background:#f8fafc}
+#previewCanvas{display:block;width:100%;height:100%;cursor:grab;touch-action:none}
+#previewCanvas.dragging{cursor:grabbing}
+.viewer-empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#6c757d;font-size:13px;background:rgba(248,250,252,.92);pointer-events:none;z-index:2}
+.viewer-side{border:1px solid #e3e7ee;border-radius:8px;overflow:hidden;background:#fff;display:flex;flex-direction:column;min-height:420px}
+.viewer-panel{padding:12px;border-bottom:1px solid #eef0f4}
+.viewer-panel:last-child{border-bottom:none}
+.viewer-controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.viewer-controls .btn{height:32px;padding:4px 10px;font-size:12px}
+.viewer-controls .form-select{height:32px;padding:4px 8px;font-size:12px;width:auto;min-width:140px}
+.viewer-info{font-size:12px;color:#495057;line-height:1.45;word-break:break-word}
+.viewer-info .label{color:#89919c}
+.viewer-legend{overflow:auto;max-height:170px;padding:8px 12px}
+.legend-row{display:flex;align-items:center;gap:8px;padding:5px 0;border-bottom:1px solid #f0f2f5;font-size:12px;cursor:pointer}
+.legend-row:last-child{border-bottom:none}
+.legend-row.active{font-weight:600;color:#184f90}
+.legend-swatch{width:12px;height:12px;border-radius:2px;border:1px solid rgba(0,0,0,.15);flex:0 0 12px}
+.legend-name{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1}
+.legend-count{color:#89919c}
+.config-table tr.type-highlight>td{background:#fff8df!important}
+.config-table tr.type-selected>td{background:#eaf4ff!important}
+@media (max-width: 992px){
+  .viewer-shell{grid-template-columns:1fr}
+  .viewer-main{height:360px}
+  .viewer-side{min-height:0}
+}
 </style>
 </head>
 <body>
@@ -92,6 +120,44 @@ body{background:#f0f2f5;font-family:-apple-system,"PingFang SC","Microsoft YaHei
         <div>
           <button class="btn btn-outline-secondary btn-sm me-2" onclick="resetAll()">⟲ 重新上传</button>
           <button class="btn btn-success px-4" id="convertBtn" onclick="startConvert()">🚀 开始转换</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 可视化预览 -->
+    <div class="card">
+      <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
+        <span>模型可视化预览</span>
+        <div class="viewer-controls">
+          <select class="form-select form-select-sm" id="previewCategoryFilter" onchange="setPreviewFilter()">
+            <option value="">全部类别</option>
+          </select>
+          <select class="form-select form-select-sm" id="previewTypeFilter" onchange="setPreviewFilter()">
+            <option value="">全部类型</option>
+          </select>
+          <div class="btn-group btn-group-sm" role="group" aria-label="视图">
+            <button class="btn btn-outline-secondary" type="button" data-view-mode="top" onclick="setPreviewMode('top')">俯视</button>
+            <button class="btn btn-outline-secondary" type="button" data-view-mode="front" onclick="setPreviewMode('front')">正视</button>
+            <button class="btn btn-outline-secondary active" type="button" data-view-mode="iso" onclick="setPreviewMode('iso')">三维</button>
+          </div>
+          <button class="btn btn-outline-secondary btn-sm" type="button" onclick="fitPreview()">适配</button>
+        </div>
+      </div>
+      <div class="card-body">
+        <div class="viewer-shell">
+          <div class="viewer-main">
+            <canvas id="previewCanvas"></canvas>
+            <div class="viewer-empty" id="previewEmpty">正在生成预览...</div>
+          </div>
+          <div class="viewer-side">
+            <div class="viewer-panel">
+              <div class="viewer-info" id="previewStats">—</div>
+            </div>
+            <div class="viewer-panel">
+              <div class="viewer-info" id="previewSelection">未选择元素</div>
+            </div>
+            <div class="viewer-legend" id="previewLegend"></div>
+          </div>
         </div>
       </div>
     </div>
@@ -175,6 +241,7 @@ body{background:#f0f2f5;font-family:-apple-system,"PingFang SC","Microsoft YaHei
   </div>
 </div>
 
+<script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
 <script>
 // ── 前端映射（仅用于显示，值保持英文）─────────────────────────────
 const MATERIAL_CN = {{ material_type_options | tojson | safe }};
@@ -198,6 +265,44 @@ const COLLISION_EN = {};
 Object.entries(COLLISION_CN).forEach(([k,v]) => COLLISION_EN[v] = k);
 
 let uploadData = null; // 存储上传后返回的数据
+let previewState = {
+  data: null,
+  mode: 'iso',
+  scale: 1,
+  offsetX: 0,
+  offsetY: 0,
+  width: 0,
+  height: 0,
+  dragging: false,
+  moved: false,
+  startX: 0,
+  startY: 0,
+  lastX: 0,
+  lastY: 0,
+  selectedElement: null,
+  selectedType: '',
+  categoryFilter: '',
+  typeFilter: '',
+  renderer: null,
+  scene: null,
+  camera: null,
+  root: null,
+  grid: null,
+  axes: null,
+  raycaster: null,
+  pointer: null,
+  boxGeometry: null,
+  edgeGeometry: null,
+  meshes: [],
+  meshById: new Map(),
+  materials: new Map(),
+  target: null,
+  yaw: 0.75,
+  pitch: 0.55,
+  distance: 10,
+  radius: 1,
+  panMode: false,
+};
 
 // ═══════════════════════════════════════════════════════════════════
 //  上传
@@ -274,6 +379,8 @@ function showConfigView() {
     `${uploadData.total_types} 种类型 · ${uploadData.total_elements} 个元素`;
 
   renderCategories(uploadData.categories);
+  resetPreviewPanel();
+  loadPreview();
 }
 
 function renderCategories(categories) {
@@ -335,6 +442,10 @@ function renderCategories(categories) {
 
       const tr = document.createElement('tr');
       tr.dataset.type = t.type;
+      tr.addEventListener('click', evt => {
+        if (evt.target.closest('select,input,button')) return;
+        selectPreviewType(t.type, true);
+      });
       tr.innerHTML = `
         <td class="type-name-cell">
           <span class="color-swatch" style="background:${colorCss}"></span>
@@ -412,6 +523,581 @@ function renderCategories(categories) {
       new bootstrap.Collapse(btn, { toggle: false });
     });
   }
+}
+
+// ═══════════════════════════════════════════════════════════════════
+//  可视化预览
+// ═══════════════════════════════════════════════════════════════════
+
+function populatePreviewFilters(data) {
+  const catSel = document.getElementById('previewCategoryFilter');
+  const typeSel = document.getElementById('previewTypeFilter');
+  catSel.innerHTML = '<option value="">全部类别</option>' +
+    (data.categories || []).map(c =>
+      `<option value="${escapeAttr(c.name)}">${escapeHtml(c.name)} (${c.count})</option>`).join('');
+  typeSel.innerHTML = '<option value="">全部类型</option>' +
+    (data.types || []).map(t =>
+      `<option value="${escapeAttr(t.type)}">${escapeHtml(t.type)} (${t.count})</option>`).join('');
+}
+
+function renderPreviewLegend(data) {
+  const legend = document.getElementById('previewLegend');
+  const rows = (data.types || []).slice(0, 80).map(t => {
+    const color = t.color || [0.7, 0.7, 0.7];
+    const rgb = colorToCss(color, 0.75);
+    return `<div class="legend-row" data-preview-type="${escapeAttr(t.type)}" onclick="selectPreviewType('${escapeJs(t.type)}', true)">
+      <span class="legend-swatch" style="background:${rgb}"></span>
+      <span class="legend-name">${escapeHtml(t.type)}</span>
+      <span class="legend-count">${t.count}</span>
+    </div>`;
+  }).join('');
+  legend.innerHTML = rows || '<div class="viewer-info">—</div>';
+}
+
+function updatePreviewStats() {
+  const data = previewState.data;
+  const el = document.getElementById('previewStats');
+  if (!data) { el.textContent = '—'; return; }
+  const s = data.stats || {};
+  const visible = getVisibleElements().length;
+  const b = data.bounds && data.bounds.size ? data.bounds.size.map(v => Number(v).toFixed(1)).join(' × ') : '—';
+  el.innerHTML = `
+    <div><span class="label">可见</span> ${visible} / ${s.returned || 0}</div>
+    <div><span class="label">采样</span> ${s.returned || 0} / ${s.attempted || 0}</div>
+    <div><span class="label">网格</span> ${s.mesh_elements || 0} · ${s.mesh_triangles || 0} 面</div>
+    <div><span class="label">类型</span> ${(data.types || []).length}</div>
+    <div><span class="label">范围</span> ${b}</div>
+  `;
+}
+
+function updatePreviewSelection() {
+  const el = document.getElementById('previewSelection');
+  const item = previewState.selectedElement;
+  if (item) {
+    const size = (item.size || []).map(v => Number(v).toFixed(2)).join(' × ');
+    el.innerHTML = `
+      <div><span class="label">元素</span> #${item.id}</div>
+      <div><span class="label">类型</span> ${escapeHtml(item.type)}</div>
+      <div><span class="label">名称</span> ${escapeHtml(item.name || '未命名')}</div>
+      <div><span class="label">楼层</span> ${escapeHtml(item.storey || '—')}</div>
+      <div><span class="label">材质</span> ${escapeHtml(item.material || '—')}</div>
+      <div><span class="label">尺寸</span> ${size}</div>
+    `;
+  } else if (previewState.selectedType) {
+    const count = getVisibleElements().filter(e => e.type === previewState.selectedType).length;
+    el.innerHTML = `
+      <div><span class="label">类型</span> ${escapeHtml(previewState.selectedType)}</div>
+      <div><span class="label">可见</span> ${count}</div>
+    `;
+  } else {
+    el.textContent = '未选择元素';
+  }
+  updateLegendActive();
+}
+
+function getVisibleElements() {
+  const data = previewState.data;
+  if (!data || !data.elements) return [];
+  return data.elements.filter(item => {
+    if (previewState.categoryFilter && item.category !== previewState.categoryFilter) return false;
+    if (previewState.typeFilter && item.type !== previewState.typeFilter) return false;
+    return true;
+  });
+}
+
+function highlightTypeRows(type, scrollToRow) {
+  clearTypeHighlights();
+  let first = null;
+  document.querySelectorAll('tr[data-type]').forEach(row => {
+    if (row.dataset.type === type) {
+      row.classList.add('type-selected');
+      if (!first) first = row;
+    } else {
+      row.classList.remove('type-selected');
+    }
+  });
+  if (scrollToRow && first) first.scrollIntoView({ block: 'center', behavior: 'smooth' });
+}
+
+function clearTypeHighlights() {
+  document.querySelectorAll('tr[data-type]').forEach(row => {
+    row.classList.remove('type-highlight', 'type-selected');
+  });
+}
+
+function updateLegendActive() {
+  document.querySelectorAll('.legend-row').forEach(row => {
+    row.classList.toggle('active', row.dataset.previewType === previewState.selectedType);
+  });
+}
+
+function colorToCss(color, alpha) {
+  const r = Math.round(Math.max(0, Math.min(1, Number(color[0] ?? 0.7))) * 255);
+  const g = Math.round(Math.max(0, Math.min(1, Number(color[1] ?? 0.7))) * 255);
+  const b = Math.round(Math.max(0, Math.min(1, Number(color[2] ?? 0.7))) * 255);
+  return `rgba(${r},${g},${b},${alpha})`;
+}
+
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, c => ({
+    '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'
+  }[c]));
+}
+
+function escapeAttr(value) {
+  return escapeHtml(value).replace(/`/g, '&#96;');
+}
+
+function escapeJs(value) {
+  return String(value ?? '').replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\n/g, ' ');
+}
+
+// ═══════════════════════════════════════════════════════════════════
+//  Three.js 3D 可视化预览
+// ═══════════════════════════════════════════════════════════════════
+
+function hasThreePreview() {
+  return typeof window.THREE !== 'undefined';
+}
+
+function resetPreviewPanel() {
+  previewState.data = null;
+  previewState.selectedElement = null;
+  previewState.selectedType = '';
+  previewState.categoryFilter = '';
+  previewState.typeFilter = '';
+  previewState.mode = 'iso';
+  previewState.yaw = 0.75;
+  previewState.pitch = 0.55;
+  document.getElementById('previewCategoryFilter').innerHTML = '<option value="">全部类别</option>';
+  document.getElementById('previewTypeFilter').innerHTML = '<option value="">全部类型</option>';
+  document.getElementById('previewStats').textContent = '正在生成 3D 预览...';
+  document.getElementById('previewSelection').textContent = '未选择元素';
+  document.getElementById('previewLegend').innerHTML = '';
+  document.getElementById('previewEmpty').textContent = '正在生成 3D 预览...';
+  document.getElementById('previewEmpty').style.display = 'flex';
+  document.querySelectorAll('[data-view-mode]').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.viewMode === 'iso');
+  });
+  clearTypeHighlights();
+  clearPreviewScene();
+  initPreviewCanvas();
+  renderPreviewScene();
+}
+
+async function loadPreview() {
+  const empty = document.getElementById('previewEmpty');
+  empty.textContent = '正在生成 3D 预览...';
+  empty.style.display = 'flex';
+  try {
+    const resp = await fetch('/preview?max=900&mesh=1');
+    const data = await resp.json();
+    if (data.error) {
+      empty.textContent = data.error;
+      document.getElementById('previewStats').textContent = data.error;
+      return;
+    }
+    previewState.data = data;
+    previewState.selectedElement = null;
+    previewState.selectedType = '';
+    populatePreviewFilters(data);
+    renderPreviewLegend(data);
+    updatePreviewStats();
+    buildPreviewScene();
+    fitPreview();
+    empty.style.display = data.elements && data.elements.length ? 'none' : 'flex';
+    if (!data.elements || !data.elements.length) empty.textContent = '没有可预览的几何';
+  } catch (err) {
+    empty.textContent = '预览生成失败';
+    document.getElementById('previewStats').textContent = err.message;
+  }
+}
+
+function initPreviewCanvas() {
+  const canvas = document.getElementById('previewCanvas');
+  if (!hasThreePreview()) {
+    document.getElementById('previewEmpty').textContent = '3D 引擎加载失败';
+    return false;
+  }
+  if (previewState.renderer) {
+    resizePreviewCanvas();
+    return true;
+  }
+
+  const THREE = window.THREE;
+  previewState.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false });
+  previewState.renderer.setClearColor(0xf7f9fc, 1);
+  if ('outputColorSpace' in previewState.renderer && THREE.SRGBColorSpace) {
+    previewState.renderer.outputColorSpace = THREE.SRGBColorSpace;
+  }
+
+  previewState.scene = new THREE.Scene();
+  previewState.camera = new THREE.PerspectiveCamera(50, 1, 0.1, 1000);
+  previewState.root = new THREE.Group();
+  previewState.scene.add(previewState.root);
+
+  const hemi = new THREE.HemisphereLight(0xffffff, 0xd5dce5, 1.8);
+  previewState.scene.add(hemi);
+  const key = new THREE.DirectionalLight(0xffffff, 1.2);
+  key.position.set(3, 5, 4);
+  previewState.scene.add(key);
+  const fill = new THREE.DirectionalLight(0xffffff, 0.55);
+  fill.position.set(-4, 3, -5);
+  previewState.scene.add(fill);
+
+  previewState.grid = new THREE.GridHelper(10, 10, 0xc8d0da, 0xe3e8ef);
+  previewState.scene.add(previewState.grid);
+  previewState.axes = new THREE.AxesHelper(1);
+  previewState.scene.add(previewState.axes);
+
+  previewState.raycaster = new THREE.Raycaster();
+  previewState.pointer = new THREE.Vector2();
+  previewState.target = new THREE.Vector3();
+  previewState.boxGeometry = new THREE.BoxGeometry(1, 1, 1);
+  previewState.edgeGeometry = new THREE.EdgesGeometry(previewState.boxGeometry);
+
+  if (canvas.dataset.bound3d !== '1') {
+    canvas.dataset.bound3d = '1';
+    canvas.addEventListener('pointerdown', onPreviewPointerDown);
+    canvas.addEventListener('pointermove', onPreviewPointerMove);
+    canvas.addEventListener('pointerup', onPreviewPointerUp);
+    canvas.addEventListener('pointerleave', onPreviewPointerUp);
+    canvas.addEventListener('wheel', onPreviewWheel, { passive: false });
+    canvas.addEventListener('contextmenu', evt => evt.preventDefault());
+    window.addEventListener('resize', () => {
+      if (!previewState.renderer) return;
+      resizePreviewCanvas();
+      renderPreviewScene();
+    });
+  }
+  resizePreviewCanvas();
+  return true;
+}
+
+function resizePreviewCanvas() {
+  const canvas = document.getElementById('previewCanvas');
+  const rect = canvas.getBoundingClientRect();
+  previewState.width = Math.max(1, rect.width);
+  previewState.height = Math.max(1, rect.height);
+  if (!previewState.renderer || !previewState.camera) return null;
+  previewState.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  previewState.renderer.setSize(previewState.width, previewState.height, false);
+  previewState.camera.aspect = previewState.width / previewState.height;
+  previewState.camera.updateProjectionMatrix();
+  return previewState.renderer;
+}
+
+function clearPreviewScene() {
+  if (!previewState.root) return;
+  [...previewState.root.children].forEach(child => {
+    if (child.userData && child.userData.ownedGeometry && child.geometry) {
+      child.geometry.dispose();
+    }
+    previewState.root.remove(child);
+  });
+  previewState.meshes = [];
+  previewState.meshById = new Map();
+}
+
+function buildPreviewScene() {
+  if (!initPreviewCanvas()) return;
+  clearPreviewScene();
+  const items = getVisibleElements();
+  if (!items.length) {
+    updatePreviewStats();
+    renderPreviewScene();
+    return;
+  }
+
+  const THREE = window.THREE;
+  updatePreviewWorldBounds(items);
+  const minDisplay = Math.max(previewState.radius * 0.004, 0.03);
+  const edgeMaterial = previewLineMaterial([0.2, 0.24, 0.28], 0.2, false, false);
+
+  items.forEach(item => {
+    let mesh;
+    if (item.mesh && item.mesh.positions && item.mesh.indices) {
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position', new THREE.Float32BufferAttribute(item.mesh.positions, 3));
+      geometry.setIndex(item.mesh.indices);
+      geometry.computeVertexNormals();
+      mesh = new THREE.Mesh(geometry, previewBoxMaterial(item, false, false));
+      mesh.userData.ownedGeometry = true;
+    } else {
+      const center = toThreeVector(item.center);
+      const sx = Math.max(Number(item.size?.[0] || 0), minDisplay);
+      const sy = Math.max(Number(item.size?.[2] || 0), minDisplay);
+      const sz = Math.max(Number(item.size?.[1] || 0), minDisplay);
+      mesh = new THREE.Mesh(previewState.boxGeometry, previewBoxMaterial(item, false, false));
+      mesh.position.copy(center);
+      mesh.scale.set(sx, sy, sz);
+
+      const edge = new THREE.LineSegments(previewState.edgeGeometry, edgeMaterial);
+      edge.position.copy(center);
+      edge.scale.copy(mesh.scale);
+      edge.userData.item = item;
+      mesh.userData.edge = edge;
+      previewState.root.add(edge);
+    }
+    mesh.userData.item = item;
+    previewState.root.add(mesh);
+    previewState.meshes.push(mesh);
+    previewState.meshById.set(String(item.id), mesh);
+  });
+
+  updatePreviewGrid();
+  applyPreviewHighlight();
+  updatePreviewStats();
+  renderPreviewScene();
+}
+
+function updatePreviewWorldBounds(items) {
+  const THREE = window.THREE;
+  const box = new THREE.Box3();
+  const tmp = new THREE.Box3();
+  items.forEach(item => {
+    tmp.setFromCenterAndSize(
+      toThreeVector(item.center),
+      new THREE.Vector3(
+        Math.max(Number(item.size?.[0] || 0), 0.001),
+        Math.max(Number(item.size?.[2] || 0), 0.001),
+        Math.max(Number(item.size?.[1] || 0), 0.001)
+      )
+    );
+    box.union(tmp);
+  });
+  const size = new THREE.Vector3();
+  const center = new THREE.Vector3();
+  box.getSize(size);
+  box.getCenter(center);
+  previewState.target.copy(center);
+  previewState.radius = Math.max(size.length() * 0.5, 1);
+}
+
+function updatePreviewGrid() {
+  const THREE = window.THREE;
+  const size = Math.max(previewState.radius * 2.2, 1);
+  const divisions = Math.max(8, Math.min(80, Math.round(size / Math.max(size / 24, 1))));
+  if (previewState.grid) previewState.scene.remove(previewState.grid);
+  previewState.grid = new THREE.GridHelper(size, divisions, 0xc8d0da, 0xe3e8ef);
+  previewState.grid.position.set(previewState.target.x, 0, previewState.target.z);
+  previewState.scene.add(previewState.grid);
+
+  if (previewState.axes) previewState.scene.remove(previewState.axes);
+  previewState.axes = new THREE.AxesHelper(Math.max(previewState.radius * 0.18, 1));
+  previewState.axes.position.copy(previewState.target);
+  previewState.scene.add(previewState.axes);
+}
+
+function toThreeVector(values) {
+  const THREE = window.THREE;
+  return new THREE.Vector3(Number(values[0] || 0), Number(values[2] || 0), -Number(values[1] || 0));
+}
+
+function previewBoxMaterial(item, selected, typed) {
+  const color = item.color || [0.7, 0.7, 0.7];
+  const key = `box:${color.join(',')}:${selected ? 1 : 0}:${typed ? 1 : 0}`;
+  if (!previewState.materials.has(key)) {
+    const THREE = window.THREE;
+    const mat = new THREE.MeshLambertMaterial({
+      color: new THREE.Color(color[0], color[1], color[2]),
+      transparent: true,
+      opacity: selected ? 0.9 : (typed ? 0.78 : 0.58),
+      depthWrite: true,
+    });
+    previewState.materials.set(key, mat);
+  }
+  return previewState.materials.get(key);
+}
+
+function previewLineMaterial(color, opacity, selected, typed) {
+  const key = `line:${color.join(',')}:${opacity}:${selected ? 1 : 0}:${typed ? 1 : 0}`;
+  if (!previewState.materials.has(key)) {
+    const THREE = window.THREE;
+    previewState.materials.set(key, new THREE.LineBasicMaterial({
+      color: new THREE.Color(color[0], color[1], color[2]),
+      transparent: true,
+      opacity,
+    }));
+  }
+  return previewState.materials.get(key);
+}
+
+function applyPreviewHighlight() {
+  previewState.meshes.forEach(mesh => {
+    const item = mesh.userData.item;
+    const selected = previewState.selectedElement && previewState.selectedElement.id === item.id;
+    const typed = !selected && previewState.selectedType && previewState.selectedType === item.type;
+    mesh.material = previewBoxMaterial(item, selected, typed);
+    if (mesh.userData.edge) {
+      const lineColor = selected ? [0.04, 0.33, 0.85] : (typed ? [0.07, 0.31, 0.58] : [0.2, 0.24, 0.28]);
+      mesh.userData.edge.material = previewLineMaterial(lineColor, selected ? 0.95 : (typed ? 0.65 : 0.2), selected, typed);
+    }
+  });
+  updateLegendActive();
+}
+
+function setPreviewMode(mode) {
+  previewState.mode = mode;
+  if (mode === 'top') {
+    previewState.yaw = 0;
+    previewState.pitch = Math.PI / 2 - 0.02;
+  } else if (mode === 'front') {
+    previewState.yaw = 0;
+    previewState.pitch = 0.02;
+  } else {
+    previewState.yaw = 0.75;
+    previewState.pitch = 0.55;
+  }
+  document.querySelectorAll('[data-view-mode]').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.viewMode === mode);
+  });
+  renderPreviewScene();
+}
+
+function setPreviewFilter() {
+  previewState.categoryFilter = document.getElementById('previewCategoryFilter').value;
+  previewState.typeFilter = document.getElementById('previewTypeFilter').value;
+  previewState.selectedType = previewState.typeFilter || '';
+  previewState.selectedElement = null;
+  clearTypeHighlights();
+  if (previewState.selectedType) highlightTypeRows(previewState.selectedType, false);
+  buildPreviewScene();
+  fitPreview();
+  updatePreviewSelection();
+}
+
+function fitPreview() {
+  resizePreviewCanvas();
+  const items = getVisibleElements();
+  if (!items.length || !previewState.camera) {
+    renderPreviewScene();
+    return;
+  }
+  updatePreviewWorldBounds(items);
+  updatePreviewGrid();
+  const fov = previewState.camera.fov * Math.PI / 180;
+  previewState.distance = Math.max(previewState.radius / Math.sin(fov / 2) * 1.08, 2);
+  renderPreviewScene();
+}
+
+function updatePreviewCamera() {
+  if (!previewState.camera || !previewState.target) return;
+  const THREE = window.THREE;
+  previewState.pitch = Math.max(-1.45, Math.min(1.55, previewState.pitch));
+  previewState.distance = Math.max(previewState.radius * 0.12, Math.min(previewState.radius * 30, previewState.distance));
+  const cp = Math.cos(previewState.pitch);
+  const dir = new THREE.Vector3(
+    Math.sin(previewState.yaw) * cp,
+    Math.sin(previewState.pitch),
+    Math.cos(previewState.yaw) * cp
+  );
+  previewState.camera.position.copy(previewState.target).addScaledVector(dir, previewState.distance);
+  previewState.camera.near = Math.max(previewState.radius / 1000, 0.01);
+  previewState.camera.far = Math.max(previewState.distance + previewState.radius * 8, 100);
+  previewState.camera.lookAt(previewState.target);
+  previewState.camera.updateProjectionMatrix();
+}
+
+function renderPreviewScene() {
+  if (!previewState.renderer || !previewState.scene || !previewState.camera) return;
+  updatePreviewCamera();
+  previewState.renderer.render(previewState.scene, previewState.camera);
+}
+
+function drawPreview() {
+  renderPreviewScene();
+}
+
+function onPreviewPointerDown(evt) {
+  if (!previewState.renderer) return;
+  const canvas = document.getElementById('previewCanvas');
+  previewState.dragging = true;
+  previewState.moved = false;
+  previewState.panMode = evt.button === 1 || evt.button === 2 || evt.shiftKey;
+  previewState.startX = evt.clientX;
+  previewState.startY = evt.clientY;
+  previewState.lastX = evt.clientX;
+  previewState.lastY = evt.clientY;
+  canvas.classList.add('dragging');
+  try { canvas.setPointerCapture(evt.pointerId); } catch (_) {}
+}
+
+function onPreviewPointerMove(evt) {
+  if (!previewState.dragging) return;
+  const dx = evt.clientX - previewState.lastX;
+  const dy = evt.clientY - previewState.lastY;
+  if (Math.abs(evt.clientX - previewState.startX) + Math.abs(evt.clientY - previewState.startY) > 4) {
+    previewState.moved = true;
+  }
+  if (previewState.panMode) {
+    panPreview(dx, dy);
+  } else {
+    previewState.yaw -= dx * 0.006;
+    previewState.pitch += dy * 0.006;
+  }
+  previewState.lastX = evt.clientX;
+  previewState.lastY = evt.clientY;
+  renderPreviewScene();
+}
+
+function onPreviewPointerUp(evt) {
+  const canvas = document.getElementById('previewCanvas');
+  if (!previewState.dragging) return;
+  previewState.dragging = false;
+  canvas.classList.remove('dragging');
+  try { canvas.releasePointerCapture(evt.pointerId); } catch (_) {}
+  if (!previewState.moved && evt.button !== 2) {
+    const item = hitPreview(evt);
+    if (item) selectPreviewElement(item);
+  }
+}
+
+function panPreview(dx, dy) {
+  if (!previewState.camera || !previewState.target) return;
+  const THREE = window.THREE;
+  const e = previewState.camera.matrix.elements;
+  const xAxis = new THREE.Vector3(e[0], e[1], e[2]);
+  const yAxis = new THREE.Vector3(e[4], e[5], e[6]);
+  const amount = previewState.distance * 0.0016;
+  previewState.target.addScaledVector(xAxis, -dx * amount);
+  previewState.target.addScaledVector(yAxis, dy * amount);
+}
+
+function onPreviewWheel(evt) {
+  if (!previewState.renderer) return;
+  evt.preventDefault();
+  const factor = Math.exp(evt.deltaY * 0.001);
+  previewState.distance *= factor;
+  renderPreviewScene();
+}
+
+function hitPreview(evt) {
+  if (!previewState.raycaster || !previewState.camera || !previewState.pointer) return null;
+  const rect = document.getElementById('previewCanvas').getBoundingClientRect();
+  previewState.pointer.x = ((evt.clientX - rect.left) / rect.width) * 2 - 1;
+  previewState.pointer.y = -((evt.clientY - rect.top) / rect.height) * 2 + 1;
+  previewState.raycaster.setFromCamera(previewState.pointer, previewState.camera);
+  const hits = previewState.raycaster.intersectObjects(previewState.meshes, false);
+  return hits.length ? hits[0].object.userData.item : null;
+}
+
+function selectPreviewElement(item) {
+  previewState.selectedElement = item;
+  previewState.selectedType = item.type;
+  highlightTypeRows(item.type, true);
+  updatePreviewSelection();
+  applyPreviewHighlight();
+  renderPreviewScene();
+}
+
+function selectPreviewType(type, scrollToRow) {
+  previewState.selectedElement = null;
+  previewState.selectedType = type;
+  highlightTypeRows(type, scrollToRow);
+  updatePreviewSelection();
+  applyPreviewHighlight();
+  renderPreviewScene();
 }
 
 // ═══════════════════════════════════════════════════════════════════
@@ -514,6 +1200,11 @@ function resetAll() {
   document.getElementById('file-info-bar').style.display = 'none';
   document.getElementById('fileInput').value = '';
   document.getElementById('category-container').innerHTML = '';
+  previewState.data = null;
+  previewState.selectedElement = null;
+  previewState.selectedType = '';
+  clearPreviewScene();
+  drawPreview();
   fetch('/cleanup', { method: 'POST' }).catch(() => {});
 }
 </script>
